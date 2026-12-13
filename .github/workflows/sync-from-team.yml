@@ -1,0 +1,16 @@
+name: Auto Sync from HoangNhat44/ARAWMS
+
+on:
+  schedule:
+    - cron: '*/10 * * * *' # Tự động kiểm tra & đồng bộ mỗi 10 phút
+  workflow_dispatch:       # Cho phép bấm nút "Run workflow" bất kỳ lúc nào
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sync branch huy173359
+        run: |
+          git clone --bare --branch huy173359 --single-branch https://x-access-token:${{ secrets.SYNC_TOKEN }}@github.com/HoangNhat44/ARAWMS.git repo.git
+          cd repo.git
+          git push --force https://x-access-token:${{ secrets.SYNC_TOKEN }}@github.com/quanghuynde/arawms-deploy.git refs/heads/huy173359:refs/heads/huy173359
