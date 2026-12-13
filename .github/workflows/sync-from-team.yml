@@ -2,8 +2,8 @@ name: Auto Sync from HoangNhat44/ARAWMS
 
 on:
   schedule:
-    - cron: '*/10 * * * *' # Tự động kiểm tra & đồng bộ mỗi 10 phút
-  workflow_dispatch:       # Cho phép bấm nút "Run workflow" bất kỳ lúc nào
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
 
 jobs:
   sync:
@@ -11,6 +11,17 @@ jobs:
     steps:
       - name: Sync branch huy173359
         run: |
-          git clone --bare --branch huy173359 --single-branch https://x-access-token:${{ secrets.SYNC_TOKEN }}@github.com/HoangNhat44/ARAWMS.git repo.git
-          cd repo.git
-          git push --force https://x-access-token:${{ secrets.SYNC_TOKEN }}@github.com/quanghuynde/arawms-deploy.git refs/heads/huy173359:refs/heads/huy173359
+          git clone --branch huy173359 --single-branch https://x-access-token:${{ secrets.SYNC_TOKEN }}@github.com/HoangNhat44/ARAWMS.git repo
+          cd repo
+          UPSTREAM_SHA=$(git rev-parse HEAD)
+          git remote add deploy https://x-access-token:${{ secrets.SYNC_TOKEN }}@github.com/quanghuynde/arawms-deploy.git
+          git fetch deploy huy173359 || true
+          DEPLOY_PARENT=$(git rev-parse deploy/huy173359^ 2>/dev/null || echo "")
+          if [ "$UPSTREAM_SHA" != "$DEPLOY_PARENT" ]; then
+            git config user.name "quanghuynde"
+            git config user.email "EMAIL_GITHUB_CUA_BAN"
+            git commit --allow-empty -m "chore(sync): deploy commit $UPSTREAM_SHA"
+            git push --force deploy HEAD:refs/heads/huy173359
+          else
+            echo "Already up to date."
+          fi
