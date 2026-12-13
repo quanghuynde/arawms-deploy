@@ -4,6 +4,7 @@
  * UC: Báo cáo Dòng tiền Thu Chi (Hybrid: Tab 1 Real-time + Tab 2 Báo cáo định kỳ Kế toán gửi)
  */
 import { ownerStatusLabel } from './OwnerUI';
+import { toastError, toastSuccess } from '../../utils/globalToast';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
@@ -143,6 +144,12 @@ export default function OwnerCashFlowReportPage() {
 
   // Supporting document preview modal
   const [docModalVoucher, setDocModalVoucher] = useState(null);
+  const [failedDocUrls, setFailedDocUrls] = useState({});
+
+  const closeDocModal = () => {
+    setDocModalVoucher(null);
+    setFailedDocUrls({});
+  };
 
   // Tab 2: Periodic reports submitted by Accountant
   const [reportStatusFilter, setReportStatusFilter] = useState('ALL');
@@ -323,9 +330,9 @@ export default function OwnerCashFlowReportPage() {
       link.download = `Bao_Cao_Dong_Tien_${new Date().toISOString().slice(0, 10)}.xlsx`;
       link.click();
       URL.revokeObjectURL(url);
-      message.success('Đã xuất tệp Excel báo cáo dòng tiền.');
+      toastSuccess('Đã xuất tệp Excel báo cáo dòng tiền.');
     } catch (err) {
-      message.error(err?.message || 'Xuất Excel thất bại.');
+      toastError(err?.message || 'Xuất Excel thất bại.');
     } finally {
       setExportingExcel(false);
     }
@@ -351,7 +358,7 @@ export default function OwnerCashFlowReportPage() {
         reviewComment.trim()
       );
       const updated = res?.data;
-      message.success(`Đã xác nhận xem báo cáo ${selectedReport.code}.`);
+      toastSuccess(`Đã xác nhận xem báo cáo ${selectedReport.code}.`);
       setSelectedReport(updated || null);
       fetchSubmittedReports();
     } catch (err) {
@@ -1025,9 +1032,9 @@ export default function OwnerCashFlowReportPage() {
       {/* Modal: Supporting Document Images */}
       <Modal
         open={Boolean(docModalVoucher)}
-        onCancel={() => setDocModalVoucher(null)}
+        onCancel={closeDocModal}
         footer={[
-          <Button key="close" onClick={() => setDocModalVoucher(null)}>
+          <Button key="close" onClick={closeDocModal}>
             Đóng
           </Button>,
         ]}
@@ -1039,9 +1046,40 @@ export default function OwnerCashFlowReportPage() {
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 16 }}>
           {(docModalVoucher?.supportingDocuments || []).map((doc, idx) => {
             const url = typeof doc === 'string' ? doc : doc?.url;
+            const docKey = `${docModalVoucher?.voucherCode || ''}-${idx}-${url || ''}`;
+            const isBroken = !url || Boolean(failedDocUrls[docKey]);
+            if (isBroken) {
+              return (
+                <div
+                  key={docKey}
+                  style={{
+                    border: '1px dashed #D6CBC0',
+                    borderRadius: 8,
+                    height: 220,
+                    background: '#FAF7F2',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 8,
+                    padding: 16,
+                    textAlign: 'center',
+                    color: '#7A7167',
+                  }}
+                >
+                  <ImageIcon size={28} strokeWidth={1.6} />
+                  <div style={{ fontSize: 13, fontWeight: 600, color: '#574F46' }}>
+                    Không tải được ảnh chứng từ {idx + 1}
+                  </div>
+                  <div style={{ fontSize: 12 }}>
+                    Tệp ảnh không tồn tại hoặc đã bị xóa khỏi máy chủ lưu trữ.
+                  </div>
+                </div>
+              );
+            }
             return (
               <a
-                key={idx}
+                key={docKey}
                 href={url}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -1056,6 +1094,12 @@ export default function OwnerCashFlowReportPage() {
                 <img
                   src={url}
                   alt={`Chứng từ ${idx + 1}`}
+                  onError={() =>
+                    setFailedDocUrls((prev) => ({
+                      ...prev,
+                      [docKey]: true,
+                    }))
+                  }
                   style={{ width: '100%', height: 220, objectFit: 'contain', display: 'block' }}
                 />
               </a>

@@ -540,6 +540,18 @@ export async function getOutboundRequestDetail(ticketId, user) {
     .lean();
   requireRule(ticket, 'Không tìm thấy yêu cầu xuất kho', 'TICKET_NOT_FOUND', 404);
 
+  // Nhân viên kho chỉ được xem chi tiết phiếu được phân công cho mình hoặc phiếu chưa phân công
+  const isManagerOrOwner = user?.roleCode === 'OWNER' || user?.roleCode === 'WAREHOUSE_MANAGER' ||
+    user?.roles?.some((r) => ['OWNER', 'ADMIN', 'WAREHOUSE_MANAGER'].includes(r));
+  const assignedId = ticket.assignedStaffId?._id || ticket.assignedStaffId;
+  if (!isManagerOrOwner && assignedId && String(assignedId) !== String(user?._id)) {
+    throw error(
+      `Phiếu xuất ${ticket.ticketCode} được phân công cho nhân viên ${ticket.assignedStaffName || 'khác'}. Bạn không có quyền xem hoặc thao tác phiếu này.`,
+      'FORBIDDEN',
+      403
+    );
+  }
+
   // 1. Lấy tất cả vị trí và sơ đồ của kho NGUYÊN PHỤ LIỆU
   const [locations, layout] = await Promise.all([
     WarehouseLocation.find({
@@ -920,6 +932,23 @@ export async function approveAndAssignRequest(ticketId, input, user) {
 
   requireRule(Array.isArray(input.lines) && input.lines.length > 0, 'Dữ liệu duyệt không hợp lệ', 'INVALID_LINES');
 
+  // Chặn duyệt xuất nguyên phụ liệu đã ngừng sử dụng (isActive = false)
+  const requestedMatIds = ticket.lines.map((l) => l.rawMaterialId).filter(Boolean);
+  if (requestedMatIds.length > 0) {
+    const inactiveMat = await RawMaterial.findOne({
+      _id: { $in: requestedMatIds },
+      $or: [{ isActive: false }, { isDeleted: true }],
+    })
+      .select('materialCode materialName')
+      .lean();
+    requireRule(
+      !inactiveMat,
+      `Nguyên phụ liệu "${inactiveMat?.materialName || ''}" (${inactiveMat?.materialCode || ''}) đã ngừng sử dụng, không thể duyệt xuất kho.`,
+      'MATERIAL_INACTIVE',
+      400
+    );
+  }
+
   for (const inputLine of input.lines) {
     const targetLine = ticket.lines.find((l) =>
       (inputLine.rawMaterialId && id(l.rawMaterialId) === id(inputLine.rawMaterialId)) ||
@@ -1104,6 +1133,7 @@ export async function listStaffOutboundTasks(user) {
 export async function startPicking(ticketId, user) {
   requireRule(permitted(user), 'Không có quyền thực hiện lấy hàng', 'FORBIDDEN', 403);
   requireRule(mongoose.isValidObjectId(ticketId), 'Mã yêu cầu không hợp lệ', 'INVALID_TICKET');
+  await assertWarehouseUnlockedForStocktake('RAW_MATERIAL', 'bắt đầu lấy nguyên phụ liệu xuất kho');
 
   const existing = await MaterialTicket.findById(ticketId).select('status ticketCode assignedStaffId assignedStaffName').lean();
   requireRule(existing, 'Không tìm thấy yêu cầu xuất', 'TICKET_NOT_FOUND', 404);
@@ -1136,6 +1166,7 @@ export async function startPicking(ticketId, user) {
 export async function scanOutboundBarcode(ticketId, input, user) {
   requireRule(permitted(user), 'Không có quyền quét barcode', 'FORBIDDEN', 403);
   requireRule(mongoose.isValidObjectId(ticketId), 'Mã yêu cầu không hợp lệ', 'INVALID_TICKET');
+  await assertWarehouseUnlockedForStocktake('RAW_MATERIAL', 'quét mã vạch xuất nguyên phụ liệu');
 
   const ticket = await assertOrClaimPicker(ticketId, user);
   requireRule(['WAITING_PICKING', 'PICKING', 'WAITING_DISCREPANCY'].includes(ticket.status),
@@ -1601,11 +1632,21 @@ export async function reallocateSources(ticketId, input, user) {
   line.hasDesignatedSources = newDesignated.length > 0;
   line.pickedSources = (line.pickedSources || []).filter((p) => !removedBarcodes.has(p.barcode.toUpperCase()));
 
+  // Khi Quản lý kho đã phân bổ lại nguồn thay thế cho dòng bị báo thiếu -> tự động đóng trạng thái báo thiếu cũ để nhân viên bàn giao được
+  if (line.shortageReport?.reported) {
+    line.shortageReport.reported = false;
+    line.shortageReport.approvedByManagerId = user._id;
+    line.shortageReport.approvedAt = new Date();
+  }
+
   ticket.outboundScanRecords = (ticket.outboundScanRecords || []).filter(
     (r) => !(r.lineIndex === lineIndex && removedBarcodes.has(r.barcode.toUpperCase()))
   );
 
-  ticket.status = 'PICKING';
+  const stillHasShortage = (ticket.lines || []).some(
+    (l) => l.shortageReport?.reported && !l.shortageReport?.approvedByManagerId
+  );
+  ticket.status = stillHasShortage ? 'WAITING_DISCREPANCY' : 'PICKING';
   ticket.version = (ticket.version || 0) + 1;
   ticket.updatedByUserId = user._id;
 

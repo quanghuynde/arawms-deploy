@@ -210,11 +210,53 @@ export const createPaymentVoucher = async (payload, currentUserId) => {
         err.statusCode = 400;
         throw err;
       }
+      if (['CANCELLED', 'SUPERSEDED', 'TERMINATED', 'DRAFT_FRAMEWORK', 'EXPIRED'].includes(contract.status)) {
+        const err = new Error(
+          `Hợp đồng [${contract.contractCode}] đang ở trạng thái "${contract.status}", không được phép lập phiếu chi.`
+        );
+        err.statusCode = 400;
+        throw err;
+      }
 
-      // Kiểm tra đợt thanh toán hợp đồng (Tránh chi trùng đợt đã thanh toán / đang xử lý)
+      // Gom toàn bộ các phiên bản hợp đồng trong cùng chuỗi rootContractId để đối chiếu lũy kế thanh toán và đợt chi
+      const rootId = contract.rootContractId || contract._id;
+      const familyContracts = await SupplierContract.find({
+        $or: [{ _id: rootId }, { rootContractId: rootId }],
+        isDeleted: { $ne: true },
+      })
+        .select('_id')
+        .lean();
+      const familyContractIds = familyContracts.length
+        ? familyContracts.map((c) => c._id)
+        : [contract._id];
+
+      const existingContractVouchers = await CashFlowVoucher.find({
+        contractId: { $in: familyContractIds },
+        flowType: 'CASH_OUT',
+        status: { $in: ['DRAFT', 'CONFIRMED', 'PAID'] },
+      })
+        .select('amount')
+        .lean();
+      const totalCommittedVoucherAmount = existingContractVouchers.reduce(
+        (sum, v) => sum + (Number(v.amount) || 0),
+        0
+      );
+      const maxRemainingAllowed = Math.max(
+        0,
+        Number(contract.totalContractAmount || 0) - Math.max(Number(contract.totalPaidAmount || 0), totalCommittedVoucherAmount)
+      );
+      if (Number(payload.amount) > maxRemainingAllowed) {
+        const err = new Error(
+          `Số tiền chi (${Number(payload.amount).toLocaleString('vi-VN')} đ) vượt quá công nợ còn lại của hợp đồng [${contract.contractCode}] (${maxRemainingAllowed.toLocaleString('vi-VN')} đ).`
+        );
+        err.statusCode = 400;
+        throw err;
+      }
+
+      // Kiểm tra đợt thanh toán hợp đồng trên toàn chuỗi phiên bản (tránh chi trùng đợt đã thanh toán ở v1/v2...)
       if (requestedNumbers.length > 0) {
         const existingInstallmentVoucher = await CashFlowVoucher.findOne({
-          contractId: payload.contractId,
+          contractId: { $in: familyContractIds },
           status: { $in: ['DRAFT', 'CONFIRMED', 'PAID'] },
           $or: [
             { installmentNumber: { $in: requestedNumbers } },
@@ -353,6 +395,20 @@ export const createPaymentVoucher = async (payload, currentUserId) => {
     voucherDate: payload.voucherDate ? new Date(payload.voucherDate) : new Date(),
     notes: payload.notes || '',
   });
+
+  // Nếu phiếu chi NCC được tạo trực tiếp ở trạng thái PAID, đồng bộ ngay tổng đã trả HĐ & công nợ NCC
+  if (isPaid && !isCashIn && newVoucher.supplierId) {
+    if (newVoucher.contractId) {
+      await SupplierContract.findByIdAndUpdate(newVoucher.contractId, {
+        $inc: { totalPaidAmount: Number(newVoucher.amount) || 0 },
+      });
+    }
+    const sup = await Supplier.findById(newVoucher.supplierId);
+    if (sup) {
+      sup.totalPayableDebt = Math.max(0, Number(sup.totalPayableDebt || 0) - (Number(newVoucher.amount) || 0));
+      await sup.save();
+    }
+  }
 
   return getPaymentVoucherById(newVoucher._id);
 };
